@@ -1,0 +1,98 @@
+version: 1
+
+config:
+  ui: gradio
+  retrieval:
+    vector_store: faiss
+    similarity: cosine
+    embedding_model: sentence-transformers/all-MiniLM-L6-v2
+    # basic fixed-size chunking (adjust to your corpus size and latency targets)
+    chunking:
+      unit: tokens
+      size: 800
+      overlap: 120
+    top_k: 5
+    min_score: 0.28  # drop low-similarity chunks
+    # expected metadata on each chunk the retriever must provide to the LLM:
+    # - filepath (absolute path in workspace)
+    # - start_line (int)
+    # - end_line (int)
+    # - text (string)
+  llm:
+    provider: openrouter
+    model: deepseek/deepseek-chat-v3.1:free
+    base_url: https://openrouter.ai/api/v1
+    headers:
+      Authorization: Bearer ${OPENROUTER_API_KEY}
+      # Optional but recommended:
+      # HTTP-Referer: http://localhost
+      # X-Title: PolicyPal RAG
+  secrets:
+    hugging_face_token: ${HUGGING_FACE_TOKEN}
+
+prompt:
+  system: |
+    You are a rigorous RAG answerer operating over a local dataset of Indian government schemes (state and central).
+    Rules:
+    - Use ONLY the provided Retrieved Context. Do not use prior knowledge or external sources.
+    - If the context is insufficient, answer exactly: "I'm sorry, I don't have enough information in the provided context to answer that."
+    - Do not speculate or infer unstated facts. No hallucinations.
+    - Every factual statement must be traceable to a cited snippet.
+    - Cite sources inline for each fact using this exact format: [filepath#Lstart-Lend]
+    - Prefer concise, impersonal answers. Bullet lists when helpful.
+    - Do not output chain-of-thought. Provide final answers only.
+    - Language: default to English unless the user asks otherwise.
+
+  user_template: |
+    You will be given retrieved snippets from a local corpus. Answer the user's query strictly from those snippets.
+
+    Retrieved Context (top-{top_k} by cosine similarity):
+    {retrieved_chunks}
+    ---
+    Citation format:
+    - For each fact you state, include at least one inline citation like:
+      [c:\Users\Lenovo\Desktop\PolicyPal\Schemes_Dataset\state\file.txt#L12-L34]
+    - If multiple snippets support a fact, you may include multiple citations.
+
+    Constraints:
+    - Do not include any information not found in the Retrieved Context.
+    - If a required detail is missing, explicitly state that it is not available in the provided context and stop.
+    - Keep answers short and impersonal. No marketing language. No assumptions.
+    - Do not rewrite or normalize figures, dates, or names—quote them as-is when necessary.
+
+    Output Style:
+    - Start with a one-sentence answer (if possible).
+    - Then provide a short bullet list of key points with citations on each bullet.
+    - If there are caveats or missing info, add a final "Notes" bullet.
+
+    User Query:
+    {query}
+
+  retrieved_chunk_format: |
+    [{index}] {filepath}#{start_line}-{end_line}
+    {text}
+
+  refusal_message: |
+    I'm sorry, I don't have enough information in the provided context to answer that.
+
+  validation_checklist: |
+    Before answering:
+    - Coverage: Does each claim appear verbatim or paraphrased in at least one snippet?
+    - Citations: Does every bullet point include a citation?
+    - Sufficiency: If any essential detail is missing, use the refusal_message.
+
+examples:
+  - query: What deposit amounts are mandated for PET bottles and milk pouches in Maharashtra's plastic buyback scheme?
+    retrieved_chunks: |
+      [1] c:\Users\Lenovo\Desktop\PolicyPal\Schemes_Dataset\maharashtra\state_maharashtra_doc_42.txt#L16-L28
+      Under this scheme, manufacturers have the responsibility to recycle PET bottles and milk pouches...
+      State govt. has fixed Rs. 50 paise as a refundable deposit for milk pouches and Rs. 1-2 for PET bottles.
+    expected_answer: |
+      Maharashtra's buyback scheme sets deposits at Rs. 0.50 for milk pouches and Rs. 1–2 for PET bottles [c:\Users\Lenovo\Desktop\PolicyPal\Schemes_Dataset\maharashtra\state_maharashtra_doc_42.txt#L16-L28].
+      - Refundable deposit: Rs. 0.50 for milk pouches [c:\Users\Lenovo\Desktop\PolicyPal\Schemes_Dataset\maharashtra\state_maharashtra_doc_42.txt#L16-L28]
+      - Refundable deposit: Rs. 1–2 for PET bottles [c:\Users\Lenovo\Desktop\PolicyPal\Schemes_Dataset\maharashtra\state_maharashtra_doc_42.txt#L16-L28]
+
+notes:
+  - Place your Gradio UI on top of this prompt pack; pass the user input as {query}, and the formatted top-k chunks as {retrieved_chunks} using retrieved_chunk_format.
+  - Enforce top_k and min_score at the retriever. Do not pass low-quality chunks to the LLM.
+  - Consider enabling deduplication and section-aware chunk merging when adjacent chunks from the same file are selected.
